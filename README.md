@@ -25,6 +25,17 @@ The `PgKeyValueDB` instance offers basic API to do `Create`, `Update`, `Upsert`,
 
 Additional API a `GetListAsync`, `Count` and `RemoveAll` with Linq expression filtering support. For large partitions it's recommended to create manual indexes for specific expressions.
 
+### Counting across partitions
+
+`Count()` counts entries in the default partition. Use `Count(pid)` for one partition, `CountInPartitions(pids)` for a selection or `CountGlobal()` for all partitions. All three exclude expired entries and support LINQ filters and async calls.
+
+```csharp
+var selected = await db.CountInPartitionsAsync<User>(["east", "west"], user => user.Status == "active");
+var total = await db.CountGlobalAsync<User>(user => user.Status == "active");
+```
+
+An empty selection returns zero. Repeating a partition ID does not increase the count.
+
 ## FAQ
 
 ### Running tests
