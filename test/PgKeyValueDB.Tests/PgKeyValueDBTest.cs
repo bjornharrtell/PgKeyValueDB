@@ -166,13 +166,13 @@ public class ModelWithGuid
 [TestClass]
 public class PgKeyValueDBTest
 {
+    private static readonly string connectionString = Environment.GetEnvironmentVariable("CONNECTION_STRING")
+        ?? "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres";
     private static PgKeyValueDB kv = null!;
 
     [ClassInitialize]
     public static void ClassInit(TestContext context)
     {
-        var connectionString = Environment.GetEnvironmentVariable("CONNECTION_STRING")
-            ?? "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres";
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -386,6 +386,46 @@ public class PgKeyValueDBTest
         await kv.UpsertAsync(key3, new Poco { Value = key3 }, pid);
         var prefixCount = await kv.CountAsync<Poco>(pid, p => p.Value!.StartsWith(nameof(CountFilterAsyncTest)));
         Assert.AreEqual(3, prefixCount);
+    }
+
+    [TestMethod]
+    public async Task CountInPartitionsTest()
+    {
+        var first = nameof(CountInPartitionsTest) + "_a";
+        var second = nameof(CountInPartitionsTest) + "_b";
+        var other = nameof(CountInPartitionsTest) + "xa";
+        await kv.CreateAsync("same", new Poco { Value = "match" }, first);
+        await kv.CreateAsync("same", new Poco { Value = "match" }, second);
+        await kv.CreateAsync("different", new Poco { Value = "other" }, second, DateTimeOffset.UtcNow.AddDays(1));
+        await kv.CreateAsync("expired", new Poco { Value = "match" }, first, DateTimeOffset.UtcNow.AddDays(-1));
+        await kv.CreateAsync("same", new Poco { Value = "match" }, other);
+
+        string[] pids = [first, second, first];
+        Assert.AreEqual(3, kv.CountInPartitions(pids));
+        Assert.AreEqual(2, kv.CountInPartitions<Poco>(pids, p => p.Value == "match"));
+        Assert.AreEqual(3, await kv.CountInPartitionsAsync(new HashSet<string>(pids)));
+        Assert.AreEqual(2, await kv.CountInPartitionsAsync<Poco>(pids, p => p.Value == "match"));
+        Assert.AreEqual(0, await kv.CountInPartitionsAsync([]));
+        Assert.ThrowsExactly<ArgumentNullException>(() => kv.CountInPartitions(null!));
+    }
+
+    [TestMethod]
+    public async Task CountGlobalTest()
+    {
+        // Use a separate table so counts are independent of other tests.
+        await using var source = new NpgsqlDataSourceBuilder(connectionString).EnableDynamicJson().ConfigureJsonOptions(kv.JsonSerializerOptions).Build();
+        var db = new PgKeyValueDB(source, "pgkeyvaluetest", "globalcounts", kv.JsonSerializerOptions);
+        await db.CreateAsync("same", new Poco { Value = "match" });
+        await db.CreateAsync("same", new Poco { Value = "match" }, "first");
+        await db.CreateAsync("same", new Poco { Value = "other" }, "second");
+        await db.CreateAsync("expired", new Poco { Value = "match" }, "second", DateTimeOffset.UtcNow.AddDays(-1));
+
+        Assert.AreEqual(1, db.Count());
+        Assert.AreEqual(1, await db.CountAsync("second"));
+        Assert.AreEqual(3, db.CountGlobal());
+        Assert.AreEqual(2, db.CountGlobal<Poco>(p => p.Value == "match"));
+        Assert.AreEqual(3, await db.CountGlobalAsync());
+        Assert.AreEqual(2, await db.CountGlobalAsync<Poco>(p => p.Value == "match"));
     }
 
     [TestMethod]

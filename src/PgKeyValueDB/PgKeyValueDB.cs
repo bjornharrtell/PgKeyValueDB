@@ -72,7 +72,9 @@ public class PgKeyValueDB
     string DeleteAllExpiredSql => $"delete from {tableRef} where pid = @pid and now() >= expires";
     string DeleteAllExpiredGlobalSql => $"delete from {tableRef} where now() >= expires";
     string ExistsSql => $"select exists(select 1 from {tableRef} where pid = @pid and id = @id and (expires is null or now() < expires))";
-    string CountSql => $"select count(1) from {tableRef} where pid = @pid and (expires is null or now() < expires)";
+    string CountGlobalSql => $"select count(1) from {tableRef} where (expires is null or now() < expires)";
+    string CountSql => $"{CountGlobalSql} and pid = @pid";
+    string CountInPartitionsSql => $"{CountGlobalSql} and pid = any(@pids)";
 
     public bool Create<T>(string id, T value, string pid = DEFAULT_PID, DateTimeOffset? expires = null) =>
         dataSource.Execute(new Ctx(CreateCreateSql, CreateParams(pid, id, value, expires))) > 0;
@@ -123,9 +125,36 @@ public class PgKeyValueDB
     public async Task<long> CountAsync<T>(string pid = DEFAULT_PID, Expression<Func<T, bool>>? where = null, CancellationToken token = default) =>
         await dataSource.ExecuteAsync<long>(BuildCommandParams(CountSql, pid, where), token);
 
-    private Ctx BuildCommandParams<T>(string sql, string pid = DEFAULT_PID, Expression<Func<T, bool>>? where = null)
+    public long CountInPartitions(IReadOnlyCollection<string> pids) =>
+        CountInPartitions<object>(pids);
+    public long CountInPartitions<T>(IReadOnlyCollection<string> pids, Expression<Func<T, bool>>? where = null) =>
+        dataSource.Execute<long>(BuildPartitionCount(pids, where));
+    public Task<long> CountInPartitionsAsync(IReadOnlyCollection<string> pids, CancellationToken token = default) =>
+        CountInPartitionsAsync<object>(pids, token: token);
+    public Task<long> CountInPartitionsAsync<T>(IReadOnlyCollection<string> pids, Expression<Func<T, bool>>? where = null, CancellationToken token = default) =>
+        dataSource.ExecuteAsync<long>(BuildPartitionCount(pids, where), token);
+    public long CountGlobal() =>
+        dataSource.Execute<long>(new Ctx(CountGlobalSql));
+    public long CountGlobal<T>(Expression<Func<T, bool>>? where = null) =>
+        dataSource.Execute<long>(BuildCommandParams(CountGlobalSql, [], where));
+    public Task<long> CountGlobalAsync(CancellationToken token = default) =>
+        dataSource.ExecuteAsync<long>(new Ctx(CountGlobalSql), token);
+    public Task<long> CountGlobalAsync<T>(Expression<Func<T, bool>>? where = null, CancellationToken token = default) =>
+        dataSource.ExecuteAsync<long>(BuildCommandParams(CountGlobalSql, [], where), token);
+
+    private Ctx BuildPartitionCount<T>(IReadOnlyCollection<string> pids, Expression<Func<T, bool>>? where)
     {
-        var baseParams = new List<NpgsqlParameter> { new() { ParameterName = "pid", Value = pid } };
+        ArgumentNullException.ThrowIfNull(pids);
+        var ids = new NpgsqlParameter("pids", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = pids as string[] ?? pids.ToArray() };
+        // A generic prepared plan cannot account for the size of the partition list.
+        return BuildCommandParams(CountInPartitionsSql, [ids], where, prepare: false);
+    }
+
+    private Ctx BuildCommandParams<T>(string sql, string pid, Expression<Func<T, bool>>? where) =>
+        BuildCommandParams(sql, CreateParams(pid), where);
+
+    private Ctx BuildCommandParams<T>(string sql, List<NpgsqlParameter> baseParams, Expression<Func<T, bool>>? where, bool prepare = true)
+    {
         if (where != null)
         {
             var visitor = new SqlExpressionVisitor(JsonSerializerOptions);
@@ -133,7 +162,7 @@ public class PgKeyValueDB
             baseParams.AddRange(visitor.Parameters);
             sql = $"{sql} and {visitor.WhereClause}";
         }
-        return new Ctx(sql, baseParams);
+        return new Ctx(sql, baseParams, prepare);
     }
 
     public IAsyncEnumerable<T> GetListAsync<T>(string pid = DEFAULT_PID, Expression<Func<T, bool>>? where = null, long? limit = null, long? offset = null, CancellationToken token = default)
