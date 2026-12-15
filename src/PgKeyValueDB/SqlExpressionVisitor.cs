@@ -183,10 +183,20 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
                     return node;
 
                 case nameof(string.StartsWith):
+                    whereClause.Append("starts_with(");
                     Visit(node.Object);
-                    whereClause.Append(" like ");
-                    Visit(node.Arguments[0]);
-                    whereClause.Append(" || '%'");
+                    whereClause.Append(", ");
+                    // Interpolated prefixes are represented as string.Format calls in expression trees.
+                    if (node.Arguments[0] is MethodCallExpression { Method.Name: nameof(string.Format) } format && format.Method.DeclaringType == typeof(string))
+                    {
+                        var prefix = Expression.Lambda<Func<string>>(format).Compile(preferInterpretation: true)();
+                        AddParameter(prefix, typeof(string));
+                    }
+                    else
+                    {
+                        Visit(node.Arguments[0]);
+                    }
+                    whereClause.Append(')');
                     return node;
 
                 case nameof(string.EndsWith):

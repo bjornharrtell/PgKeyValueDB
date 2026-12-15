@@ -345,6 +345,36 @@ public class PgKeyValueDBTest
     }
 
     [TestMethod]
+    [DataRow("team", "Team")]
+    [DataRow("team_", "teamX")]
+    [DataRow("team%", "team")]
+    [DataRow(@"team\", "team%")]
+    public async Task StartsWithTreatsPrefixLiterally(string prefix, string other)
+    {
+        var pid = nameof(StartsWithTreatsPrefixLiterally) + prefix;
+        await kv.CreateAsync("match", new Poco { Value = prefix + "one" }, pid);
+        await kv.CreateAsync("other", new Poco { Value = other + "one" }, pid);
+
+        var matches = await kv.GetListAsync<Poco>(pid, p => p.Value!.StartsWith(prefix)).ToListAsync();
+        Assert.HasCount(1, matches);
+        Assert.AreEqual(prefix + "one", matches[0].Value);
+        Assert.AreEqual(1, await kv.RemoveAllAsync<Poco>(pid, p => p.Value!.StartsWith(prefix)));
+        Assert.IsTrue(await kv.ExistsAsync("other", pid));
+    }
+
+    [TestMethod]
+    public async Task StartsWithInterpolatedPrefixTest()
+    {
+        var pid = nameof(StartsWithInterpolatedPrefixTest);
+        var tenant = "east";
+        await kv.CreateAsync("match", new Poco { Value = "east:one" }, pid);
+        await kv.CreateAsync("other", new Poco { Value = "eastern:one" }, pid);
+
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.StartsWith($"{tenant}:")));
+        Assert.AreEqual(2, await kv.CountAsync<Poco>(pid, p => p.Value!.StartsWith("")));
+    }
+
+    [TestMethod]
     public async Task GetListFilterContainsTest()
     {
         var key1 = nameof(GetListFilterContainsTest) + "1";
