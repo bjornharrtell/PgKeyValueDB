@@ -25,6 +25,12 @@ The `PgKeyValueDB` instance offers basic API to do `Create`, `Update`, `Upsert`,
 
 Additional API a `GetListAsync`, `Count` and `RemoveAll` with Linq expression filtering support. For large partitions it's recommended to create manual indexes for specific expressions.
 
+### Custom SQL
+
+Use `db.DataSource` to run custom commands on the same connection pool. Dispose your commands and connections, and leave disposal of the shared data source to its owner.
+
+`db.SchemaName` and `db.TableName` expose the configured names, including the service key suffix on keyed tables. `db.TableRef` combines them as `schema.table` without adding quotes. Use trusted configuration for these identifiers and parameterise query values.
+
 ### Counting across partitions
 
 `Count()` counts entries in the default partition. Use `Count(pid)` for one partition, `CountInPartitions(pids)` for a selection or `CountGlobal()` for all partitions. All three exclude expired entries and support LINQ filters and async calls.

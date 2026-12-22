@@ -199,6 +199,39 @@ public class PgKeyValueDBTest
     }
 
     [TestMethod]
+    public void ConstructorExposesSuppliedDataSource()
+    {
+        using var source = NpgsqlDataSource.Create(connectionString);
+        var db = new PgKeyValueDB(source, "pgkeyvaluetest", "documents", kv.JsonSerializerOptions);
+
+        Assert.AreSame(source, db.DataSource);
+    }
+
+    [TestMethod]
+    public void KeyedServiceExposesEffectiveTableForCustomSql()
+    {
+        var services = new ServiceCollection();
+        services.AddPgKeyValueDB(connectionString, b =>
+        {
+            b.SchemaName = "pgkeyvaluetest";
+            b.TableName = "documents";
+        }, serviceKey: "tenants");
+        using var provider = services.BuildServiceProvider();
+        var db = provider.GetRequiredKeyedService<PgKeyValueDB>("tenants");
+        using var source = db.DataSource;
+
+        Assert.AreEqual("pgkeyvaluetest", db.SchemaName);
+        Assert.AreEqual("documents_tenants", db.TableName);
+        Assert.AreEqual("pgkeyvaluetest.documents_tenants", db.TableRef);
+
+        var id = nameof(KeyedServiceExposesEffectiveTableForCustomSql);
+        db.Upsert(id, new Poco { Value = id });
+        using var command = source.CreateCommand($"select id from {db.TableRef} where id = @id");
+        command.Parameters.AddWithValue("id", id);
+        Assert.AreEqual(id, command.ExecuteScalar());
+    }
+
+    [TestMethod]
     public void BasicTest()
     {
         var key = nameof(BasicTest);
