@@ -36,6 +36,17 @@ var total = await db.CountGlobalAsync<User>(user => user.Status == "active");
 
 An empty selection returns zero. Repeating a partition ID does not increase the count.
 
+### Filtering by a local list of strings
+
+Use a captured list or array to match a string property against several values.
+
+```csharp
+string[] names = ["Alice", "Bob"];
+var count = await db.CountAsync<User>("east", user => names.Any(name => name == user.Name));
+```
+
+The filter uses one PostgreSQL array parameter. An empty list matches nothing. Equality is case-sensitive and uses `COLLATE "C"`. Use the same collation on an expression index for this comparison.
+
 ## FAQ
 
 ### Running tests
