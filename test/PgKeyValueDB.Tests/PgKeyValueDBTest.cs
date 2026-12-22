@@ -375,6 +375,78 @@ public class PgKeyValueDBTest
     }
 
     [TestMethod]
+    [DataRow("team_", "teamX")]
+    [DataRow("team%", "team")]
+    [DataRow(@"team\", "team%")]
+    public async Task ContainsTreatsSearchTextLiterally(string text, string other)
+    {
+        var pid = nameof(ContainsTreatsSearchTextLiterally) + text;
+        await kv.CreateAsync("match", new Poco { Value = "a " + text + " one" }, pid);
+        await kv.CreateAsync("other", new Poco { Value = "a " + other + " one" }, pid);
+
+        var matches = await kv.GetListAsync<Poco>(pid, p => p.Value!.Contains(text)).ToListAsync();
+        Assert.HasCount(1, matches);
+        Assert.AreEqual("a " + text + " one", matches[0].Value);
+        var upper = text.ToUpperInvariant();
+        Assert.AreEqual(0, await kv.CountAsync<Poco>(pid, p => p.Value!.Contains(upper)));
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.Contains(upper, StringComparison.CurrentCultureIgnoreCase)));
+    }
+
+    [TestMethod]
+    [DataRow("team_", "teamX")]
+    [DataRow("team%", "team")]
+    [DataRow(@"team\", "team%")]
+    public async Task EndsWithTreatsSuffixLiterally(string suffix, string other)
+    {
+        var pid = nameof(EndsWithTreatsSuffixLiterally) + suffix;
+        await kv.CreateAsync("match", new Poco { Value = "a " + suffix }, pid);
+        await kv.CreateAsync("other", new Poco { Value = "a " + other }, pid);
+        await kv.CreateAsync("middle", new Poco { Value = "a " + suffix + " one" }, pid);
+
+        var upper = suffix.ToUpperInvariant();
+        Assert.AreEqual(0, await kv.CountAsync<Poco>(pid, p => p.Value!.EndsWith(upper)));
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.EndsWith(upper, StringComparison.OrdinalIgnoreCase)));
+        Assert.AreEqual(1, await kv.RemoveAllAsync<Poco>(pid, p => p.Value!.EndsWith(suffix)));
+        Assert.IsFalse(await kv.ExistsAsync("match", pid));
+        Assert.IsTrue(await kv.ExistsAsync("other", pid));
+        Assert.IsTrue(await kv.ExistsAsync("middle", pid));
+    }
+
+    [TestMethod]
+    public async Task StringPatternsUseLiteralTextFromDocument()
+    {
+        var pid = nameof(StringPatternsUseLiteralTextFromDocument);
+        await kv.CreateAsync("match", new UserProfile { Name = "a team_", DisplayName = "team_" }, pid);
+        await kv.CreateAsync("other", new UserProfile { Name = "a teamX", DisplayName = "team_" }, pid);
+
+        Assert.AreEqual(1, await kv.CountAsync<UserProfile>(pid, p => p.Name!.Contains(p.DisplayName!)));
+        Assert.AreEqual(1, await kv.CountAsync<UserProfile>(pid, p => p.Name!.EndsWith(p.DisplayName!)));
+    }
+
+    [TestMethod]
+    public async Task StringPatternsHandleEmptyTextAndLiteralEscapeCharacter()
+    {
+        var pid = nameof(StringPatternsHandleEmptyTextAndLiteralEscapeCharacter);
+        await kv.CreateAsync("match", new Poco { Value = "team!" }, pid);
+        await kv.CreateAsync("other", new Poco { Value = "team" }, pid);
+
+        Assert.AreEqual(2, await kv.CountAsync<Poco>(pid, p => p.Value!.Contains("") && p.Value!.EndsWith("")));
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.Contains('!')));
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.EndsWith("TEAM!", StringComparison.InvariantCultureIgnoreCase)));
+    }
+
+    [TestMethod]
+    public async Task ContainsEvaluatesSearchTextBuiltFromLocalValues()
+    {
+        var pid = nameof(ContainsEvaluatesSearchTextBuiltFromLocalValues);
+        await kv.CreateAsync("match", new Poco { Value = "team_blue" }, pid);
+        await kv.CreateAsync("other", new Poco { Value = "teamXblue" }, pid);
+
+        string[] words = ["TEAM", "_"];
+        Assert.AreEqual(1, await kv.CountAsync<Poco>(pid, p => p.Value!.Contains(string.Concat(words.Select(w => w.ToLowerInvariant())))));
+    }
+
+    [TestMethod]
     public async Task GetListFilterContainsTest()
     {
         var key1 = nameof(GetListFilterContainsTest) + "1";

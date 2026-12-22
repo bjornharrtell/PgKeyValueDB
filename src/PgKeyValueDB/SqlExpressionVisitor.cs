@@ -96,6 +96,62 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
         _ => throw new NotSupportedException($"Operation {nodeType} is not supported")
     };
 
+    private void AppendStringPattern(MethodCallExpression node)
+    {
+        var ignoreCase = node.Arguments.Count switch
+        {
+            2 => Expression.Lambda<Func<StringComparison>>(node.Arguments[1]).Compile(preferInterpretation: true)()
+                is StringComparison.OrdinalIgnoreCase or StringComparison.CurrentCultureIgnoreCase or StringComparison.InvariantCultureIgnoreCase,
+            3 => Expression.Lambda<Func<bool>>(node.Arguments[1]).Compile(preferInterpretation: true)(),
+            _ => false
+        };
+        Visit(node.Object);
+        whereClause.Append(ignoreCase ? " ilike " : " like ");
+
+        var contains = node.Method.Name == nameof(string.Contains);
+        var argument = node.Arguments[0];
+        var finder = new FreeParameterFinder();
+        finder.Visit(argument);
+        if (finder.Found)
+        {
+            // A suffix or search term read from the document must be escaped in SQL.
+            whereClause.Append("'%' || replace(replace(replace(");
+            Visit(argument);
+            whereClause.Append(", '!', '!!'), '%', '!%'), '_', '!_')");
+            if (contains)
+            {
+                whereClause.Append(" || '%'");
+            }
+        }
+        else
+        {
+            var value = Expression.Lambda(argument).Compile(preferInterpretation: true).DynamicInvoke()?.ToString();
+            var escaped = value?.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_");
+            AddParameter(escaped == null ? null : "%" + escaped + (contains ? "%" : ""), typeof(string));
+        }
+        whereClause.Append(" escape '!'");
+    }
+
+    private sealed class FreeParameterFinder : ExpressionVisitor
+    {
+        private readonly List<ParameterExpression> bound = [];
+        public bool Found { get; private set; }
+
+        protected override Expression VisitLambda<T>(Expression<T> node)
+        {
+            bound.AddRange(node.Parameters);
+            Visit(node.Body);
+            bound.RemoveRange(bound.Count - node.Parameters.Count, node.Parameters.Count);
+            return node;
+        }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            Found |= !bound.Contains(node);
+            return node;
+        }
+    }
+
     protected override Expression VisitMethodCall(MethodCallExpression node)
     {
         // Handle IsNullOrWhiteSpace extension method calls
@@ -154,32 +210,8 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
             switch (node.Method.Name)
             {
                 case nameof(string.Contains):
-                    bool isCaseInsensitive = false;
-
-                    // Check for case insensitive comparison
-                    if (node.Arguments.Count == 2 && node.Arguments[1].Type == typeof(StringComparison))
-                    {
-                        var comparisonValue = Expression.Lambda(node.Arguments[1]).Compile().DynamicInvoke();
-                        isCaseInsensitive = comparisonValue is StringComparison comparison &&
-                            (comparison == StringComparison.OrdinalIgnoreCase ||
-                             comparison == StringComparison.CurrentCultureIgnoreCase);
-                    }
-
-                    Visit(node.Object);
-                    whereClause.Append(isCaseInsensitive ? " ilike " : " like ");
-
-                    // Get the search value and create pattern parameter
-                    var searchValue = Expression.Lambda(node.Arguments[0]).Compile().DynamicInvoke()?.ToString();
-                    parameterIndex++;
-                    var paramName = $"p{parameterIndex}";
-                    parameters.Add(new NpgsqlParameter
-                    {
-                        ParameterName = paramName,
-                        Value = $"%{searchValue}%",
-                        NpgsqlDbType = NpgsqlDbType.Text
-                    });
-                    whereClause.Append($"@{paramName}");
-
+                case nameof(string.EndsWith):
+                    AppendStringPattern(node);
                     return node;
 
                 case nameof(string.StartsWith):
@@ -197,12 +229,6 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
                         Visit(node.Arguments[0]);
                     }
                     whereClause.Append(')');
-                    return node;
-
-                case nameof(string.EndsWith):
-                    Visit(node.Object);
-                    whereClause.Append(" like '%' || ");
-                    Visit(node.Arguments[0]);
                     return node;
 
                 case nameof(object.Equals) or nameof(string.Equals):
