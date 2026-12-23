@@ -12,6 +12,11 @@ public class PgKeyValueDB
     private readonly string schemaName;
     private readonly string tableName;
     private readonly string tableRef;
+
+    public NpgsqlDataSource DataSource => dataSource;
+    public string SchemaName => schemaName;
+    public string TableName => tableName;
+    public string TableRef => tableRef;
     public JsonSerializerOptions JsonSerializerOptions { get; init; }
     const string DEFAULT_PID = "default";
 
