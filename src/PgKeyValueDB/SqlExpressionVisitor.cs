@@ -296,6 +296,13 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
             else if (node.Arguments.Count == 2 && node.Arguments[1] is LambdaExpression lambda)
             {
                 var collection = node.Arguments[0];
+                if (node.Method.DeclaringType == typeof(Enumerable) &&
+                    collection is MemberExpression { Expression: ConstantExpression owner, Member: FieldInfo field })
+                {
+                    // A captured collection is a query parameter, not a JSON array in the document.
+                    GenerateCapturedAny(field.GetValue(owner.Value), lambda);
+                    return node;
+                }
                 return HandleCollectionAggregateQuery(node, collection, lambda, "1", null, null, useExists: true);
             }
             
@@ -303,6 +310,33 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
         }
 
         throw new NotSupportedException($"Method {node.Method.Name} is not supported");
+    }
+
+    private void GenerateCapturedAny(object? source, LambdaExpression predicate)
+    {
+        var element = predicate.Parameters[0];
+        if (source is not IEnumerable<string?> strings || element.Type != typeof(string) ||
+            predicate.Body is not BinaryExpression { NodeType: ExpressionType.Equal } equality)
+        {
+            throw new NotSupportedException("Any() on a captured collection requires a string equality predicate.");
+        }
+
+        var member = equality.Left == element ? equality.Right : (equality.Right == element ? equality.Left : null);
+        if (member is not MemberExpression { Expression: ParameterExpression } || member.Type != typeof(string))
+        {
+            throw new NotSupportedException("Any() must compare the captured element with a string member of the document.");
+        }
+
+        // SQL ANY can return unknown for nulls. Handle null equality separately so negation also works.
+        var values = strings as string?[] ?? strings.ToArray();
+        var hasNull = Array.IndexOf(values, null) >= 0;
+        whereClause.Append('(');
+        Visit(member);
+        whereClause.Append(hasNull ? " is null or " : " is not null and ");
+        Visit(member);
+        whereClause.Append(" collate \"C\" = any(");
+        AddParameter(hasNull ? Array.FindAll(values, value => value != null) : values, typeof(string[]));
+        whereClause.Append("))");
     }
 
     private string BuildJsonPath(MemberInfo member, string parentPath = "value")
@@ -661,6 +695,9 @@ public class SqlExpressionVisitor(JsonSerializerOptions jsonSerializerOptions) :
 
         if (type == typeof(Guid))
             return NpgsqlDbType.Uuid;
+
+        if (type == typeof(string[]))
+            return NpgsqlDbType.Array | NpgsqlDbType.Text;
 
         return Type.GetTypeCode(type) switch
         {

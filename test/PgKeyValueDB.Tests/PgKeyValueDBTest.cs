@@ -851,6 +851,63 @@ public class PgKeyValueDBTest
     }
 
     [TestMethod]
+    public void CapturedNamesUseOneArrayParameterForExactEquality()
+    {
+        string[] names = ["Alice", "O'Brien"];
+        Expression<Func<UserProfile, bool>> filter = u => names.Any(name => name == u.Name);
+        var visitor = new SqlExpressionVisitor(kv.JsonSerializerOptions);
+        visitor.Visit(filter.Body);
+
+        var parameter = visitor.Parameters.Single();
+        Assert.AreEqual(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, parameter.NpgsqlDbType);
+        CollectionAssert.AreEqual(names, (string[])parameter.Value!);
+        StringAssert.Contains(visitor.WhereClause, $"collate \"C\" = any(@{parameter.ParameterName})");
+    }
+
+    [TestMethod]
+    public async Task GetListAsync_CapturedNames_CombinesWithDocumentPredicates()
+    {
+        var pid = nameof(GetListAsync_CapturedNames_CombinesWithDocumentPredicates);
+        await kv.UpsertAsync(pid + "1", new UserProfile { Name = "O'Brien", Tags = ["vip"] }, pid);
+        await kv.UpsertAsync(pid + "2", new UserProfile { Name = "Alice", Tags = ["vip"] }, pid);
+        await kv.UpsertAsync(pid + "3", new UserProfile { Name = "Bob", Tags = ["regular"] }, pid);
+        await kv.UpsertAsync(pid + "4", new UserProfile { Name = "Charlie", Tags = ["regular"] }, pid);
+
+        List<string> names = ["O'Brien", "alice", "Bob", "Bob"];
+        var matches = await kv.GetListAsync<UserProfile>(pid, u =>
+            (names.Any(name => name == u.Name) && u.Tags!.Any(tag => tag == "vip")) || u.Name == "Charlie").ToListAsync();
+
+        CollectionAssert.AreEquivalent(new[] { "O'Brien", "Charlie" }, matches.Select(u => u.Name).ToArray());
+        Assert.AreEqual(2, await kv.CountAsync<UserProfile>(pid, u => names.Any(name => u.Name == name)));
+    }
+
+    [TestMethod]
+    public async Task CountAsync_CapturedNames_HandlesEmptyListsAndNulls()
+    {
+        var pid = nameof(CountAsync_CapturedNames_HandlesEmptyListsAndNulls);
+        await kv.UpsertAsync(pid + "1", new UserProfile { Name = "Alice" }, pid);
+        await kv.UpsertAsync(pid + "2", new UserProfile { Name = "Bob" }, pid);
+        await kv.UpsertAsync(pid + "3", new UserProfile { Name = null }, pid);
+
+        string?[] names = [];
+        Expression<Func<UserProfile, bool>> matches = u => names.Any(name => name == u.Name);
+        Expression<Func<UserProfile, bool>> excluded = u => !names.Any(name => name == u.Name);
+        Assert.AreEqual(0, await kv.CountAsync(pid, matches));
+        names = ["Alice"];
+        Assert.AreEqual(2, await kv.CountAsync(pid, excluded));
+        names = ["Alice", null];
+        Assert.AreEqual(2, await kv.CountAsync(pid, matches));
+        Assert.AreEqual(1, await kv.CountAsync(pid, excluded));
+    }
+
+    [TestMethod]
+    public void Count_UnsupportedCapturedAny_RejectsPredicate()
+    {
+        string[] names = ["Alice"];
+        Assert.ThrowsExactly<NotSupportedException>(() => kv.Count<UserProfile>(nameof(Count_UnsupportedCapturedAny_RejectsPredicate), u => names.Any(name => name != u.Name)));
+    }
+
+    [TestMethod]
     public async Task FilterByAnyTagTest()
     {
         var key1 = nameof(FilterByAnyTagTest) + "1";
